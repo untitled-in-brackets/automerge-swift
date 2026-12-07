@@ -1152,21 +1152,6 @@ public final class Document: @unchecked Sendable {
         }
     }
 
-    /// Reads with the document locked for the whole of `body`, so every value `body` sees comes from
-    /// one state, even while other threads edit or sync the document.
-    ///
-    /// Like a ``transact(message:timestamp:_:)`` with no edits, `read` publishes neither
-    /// `objectWillChange` nor ``objectDidChange``. Unlike it, `read` leaves pending edits pending,
-    /// and it can nest in a transaction. `body` must not edit: each edit it makes is committed and
-    /// published on its own, as if made outside `read`. `body` must not wait on another thread
-    /// that needs this document, since that thread is blocked until `body` returns.
-    ///
-    /// - Parameter body: The reads to make, which receives this document.
-    /// - Returns: The value that `body` returns.
-    public func read<T>(_ body: (Document) throws -> T) rethrows -> T {
-        try lock { try body(self) }
-    }
-
     /// Encode the Automerge document in a compressed binary format.
     ///
     /// - Returns: The data that represents all the changes within this document.

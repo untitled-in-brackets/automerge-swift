@@ -218,30 +218,4 @@ class TransactionTests: XCTestCase {
         withExtendedLifetime((willChangeHandle, didChangeHandle)) {}
     }
     #endif
-
-    #if canImport(Combine)
-    func testReadPublishesNothing() throws {
-        let doc = Document()
-        try doc.put(obj: .ROOT, key: "a", value: .Int(1))
-        var changeCount = 0
-        let willChangeHandle = doc.objectWillChange.sink { changeCount += 1 }
-        let didChangeHandle = doc.objectDidChange.sink { changeCount += 1 }
-
-        let (heads, value) = try doc.read { doc in
-            (doc.heads(), try doc.get(obj: .ROOT, key: "a"))
-        }
-        XCTAssertEqual(value, .Scalar(.Int(1)))
-        XCTAssertEqual(heads, doc.heads())
-        XCTAssertEqual(changeCount, 0)
-
-        let nested = try doc.transact { doc in
-            try doc.put(obj: .ROOT, key: "b", value: .Int(2))
-            return try doc.read { try $0.get(obj: .ROOT, key: "b") }
-        }
-        XCTAssertEqual(nested, .Scalar(.Int(2)))
-        XCTAssertEqual(changeCount, 2)
-
-        withExtendedLifetime((willChangeHandle, didChangeHandle)) {}
-    }
-    #endif
 }
