@@ -14,10 +14,10 @@ import Foundation
 /// ``AutomergeDecoder``, which provide support for mapping your own `Codable` types into an Automerge document.
 public final class Document: @unchecked Sendable {
     private var doc: WrappedDoc
-    /// Whether a ``transact(message:timestamp:_:)`` body is running. Only touched under `lock`.
-    private var isTransacting = false
-    /// Whether the running transaction has published `objectWillChange`. Only touched under `lock`.
-    private var hasPublishedTransaction = false
+    private enum TransactionState { case unpublished, published }
+    /// The running ``transact(message:timestamp:_:)``'s progress, or nil outside one. Only touched
+    /// under `lock`.
+    private var transaction: TransactionState?
 
     #if !os(WASI)
     let lock = NSRecursiveLock()
@@ -1124,20 +1124,16 @@ public final class Document: @unchecked Sendable {
         _ body: (Document) throws -> T
     ) rethrows -> T {
         try lock {
-            precondition(!isTransacting, "Document.transact can't be nested")
+            precondition(transaction == nil, "Document.transact can't be nested")
             // Commit anything already pending so the transaction holds only body's edits. Reading
             // the heads is how the core closes a pending change without creating an empty one.
             self.doc.wrapErrors { _ = $0.heads() }
-            isTransacting = true
-            hasPublishedTransaction = false
+            transaction = .unpublished
             defer {
-                if hasPublishedTransaction {
-                    hasPublishedTransaction = false
-                    sendObjectDidChange()
-                }
+                let published = transaction == .published
+                transaction = nil
+                if published { sendObjectDidChange() }
             }
-            // Deferred later, so it runs first: the final sendObjectDidChange isn't suppressed.
-            defer { isTransacting = false }
             // The core's commit and rollback, not this type's: those publish, as if body had edited.
             do {
                 let result = try body(self)
@@ -1511,15 +1507,16 @@ extension Document: ObservableObject {
 //        #endif
         // transact publishes one pair for the whole change, from its first edit, rather than one
         // per edit.
-        if isTransacting {
-            guard !hasPublishedTransaction else { return }
-            hasPublishedTransaction = true
+        switch transaction {
+        case .published: return
+        case .unpublished: transaction = .published
+        case nil: break
         }
         objectWillChange.send()
     }
 
     fileprivate func sendObjectDidChange() {
-        guard !isTransacting else { return }
+        guard transaction == nil else { return }
         objectDidChangeSubject.send()
     }
 }
