@@ -200,6 +200,26 @@ class TransactionTests: XCTestCase {
     #endif
 
     #if canImport(Combine)
+    func testTransactWithoutEditsPublishesNothing() throws {
+        struct Failure: Error {}
+        let doc = Document()
+        try doc.put(obj: .ROOT, key: "a", value: .Int(1))
+        var willChangeCount = 0
+        var didChangeCount = 0
+        let willChangeHandle = doc.objectWillChange.sink { willChangeCount += 1 }
+        let didChangeHandle = doc.objectDidChange.sink { didChangeCount += 1 }
+
+        let value = try doc.transact { try $0.get(obj: .ROOT, key: "a") }
+        XCTAssertEqual(value, .Scalar(.Int(1)))
+        XCTAssertThrowsError(try doc.transact { _ in throw Failure() })
+        XCTAssertEqual(willChangeCount, 0)
+        XCTAssertEqual(didChangeCount, 0)
+
+        withExtendedLifetime((willChangeHandle, didChangeHandle)) {}
+    }
+    #endif
+
+    #if canImport(Combine)
     func testReadPublishesNothing() throws {
         let doc = Document()
         try doc.put(obj: .ROOT, key: "a", value: .Int(1))

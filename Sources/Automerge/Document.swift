@@ -16,6 +16,8 @@ public final class Document: @unchecked Sendable {
     private var doc: WrappedDoc
     /// Whether a ``transact(message:timestamp:_:)`` body is running. Only touched under `lock`.
     private var isTransacting = false
+    /// Whether the running transaction has published `objectWillChange`. Only touched under `lock`.
+    private var hasPublishedTransaction = false
 
     #if !os(WASI)
     let lock = NSRecursiveLock()
@@ -1097,9 +1099,10 @@ public final class Document: @unchecked Sendable {
     /// edits, no change is created. If `body` throws, its edits are rolled back and the error is
     /// rethrown.
     ///
-    /// Observers see the transaction as one update: `objectWillChange` is published once before `body`
-    /// runs and ``objectDidChange`` once after the change is committed (or rolled back), rather than
-    /// for each edit in between.
+    /// Observers see the transaction as one update: `objectWillChange` is published once, before
+    /// `body`'s first edit, and ``objectDidChange`` once after the change is committed (or rolled
+    /// back), rather than for each edit in between. A transaction whose `body` makes no edits
+    /// publishes neither.
     ///
     /// Transactions don't nest. Inside `body`, read the document with the ordinary accessors rather
     /// than ``heads()``, ``save()``, ``fork()``, or the merge and sync methods: those commit the
@@ -1125,17 +1128,25 @@ public final class Document: @unchecked Sendable {
             // Commit anything already pending so the transaction holds only body's edits. Reading
             // the heads is how the core closes a pending change without creating an empty one.
             self.doc.wrapErrors { _ = $0.heads() }
-            sendObjectWillChange()
-            defer { sendObjectDidChange() }
             isTransacting = true
+            hasPublishedTransaction = false
+            defer {
+                if hasPublishedTransaction {
+                    hasPublishedTransaction = false
+                    sendObjectDidChange()
+                }
+            }
             // Deferred later, so it runs first: the final sendObjectDidChange isn't suppressed.
             defer { isTransacting = false }
+            // The core's commit and rollback, not this type's: those publish, as if body had edited.
             do {
                 let result = try body(self)
-                commitWith(message: message, timestamp: timestamp)
+                self.doc.wrapErrors {
+                    $0.commitWith(msg: message, time: Int64(timestamp.timeIntervalSince1970))
+                }
                 return result
             } catch {
-                rollback()
+                _ = self.doc.wrapErrors { $0.rollback() }
                 throw error
             }
         }
@@ -1144,11 +1155,11 @@ public final class Document: @unchecked Sendable {
     /// Reads with the document locked for the whole of `body`, so every value `body` sees comes from
     /// one state, even while other threads edit or sync the document.
     ///
-    /// Unlike a ``transact(message:timestamp:_:)`` with no edits, `read` publishes neither
-    /// `objectWillChange` nor ``objectDidChange``. `body` must not edit: each edit it makes is
-    /// committed and published on its own, as if made outside `read`. It may call ``heads()`` and
-    /// nest in a transaction. `body` must not wait on another thread that needs this document,
-    /// since that thread is blocked until `body` returns.
+    /// Like a ``transact(message:timestamp:_:)`` with no edits, `read` publishes neither
+    /// `objectWillChange` nor ``objectDidChange``. Unlike it, `read` leaves pending edits pending,
+    /// and it can nest in a transaction. `body` must not edit: each edit it makes is committed and
+    /// published on its own, as if made outside `read`. `body` must not wait on another thread
+    /// that needs this document, since that thread is blocked until `body` returns.
     ///
     /// - Parameter body: The reads to make, which receives this document.
     /// - Returns: The value that `body` returns.
@@ -1513,8 +1524,12 @@ extension Document: ObservableObject {
 //            }
 //        }
 //        #endif
-        // transact publishes one pair for the whole change rather than one per edit.
-        guard !isTransacting else { return }
+        // transact publishes one pair for the whole change, from its first edit, rather than one
+        // per edit.
+        if isTransacting {
+            guard !hasPublishedTransaction else { return }
+            hasPublishedTransaction = true
+        }
         objectWillChange.send()
     }
 
