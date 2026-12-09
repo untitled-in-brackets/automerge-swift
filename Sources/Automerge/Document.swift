@@ -14,8 +14,10 @@ import Foundation
 /// ``AutomergeDecoder``, which provide support for mapping your own `Codable` types into an Automerge document.
 public final class Document: @unchecked Sendable {
     private var doc: WrappedDoc
-    /// Whether a ``transact(message:timestamp:_:)`` body is running. Only touched under `lock`.
-    private var isTransacting = false
+    private enum TransactionState { case unpublished, published }
+    /// The running ``transact(message:timestamp:_:)``'s progress, or nil outside one. Only touched
+    /// under `lock`.
+    private var transaction: TransactionState?
 
     #if !os(WASI)
     let lock = NSRecursiveLock()
@@ -1097,9 +1099,10 @@ public final class Document: @unchecked Sendable {
     /// edits, no change is created. If `body` throws, its edits are rolled back and the error is
     /// rethrown.
     ///
-    /// Observers see the transaction as one update: `objectWillChange` is published once before `body`
-    /// runs and ``objectDidChange`` once after the change is committed (or rolled back), rather than
-    /// for each edit in between.
+    /// Observers see the transaction as one update: `objectWillChange` is published once, before
+    /// `body`'s first edit, and ``objectDidChange`` once after the change is committed (or rolled
+    /// back), rather than for each edit in between. A transaction whose `body` makes no edits
+    /// publishes neither.
     ///
     /// Transactions don't nest. Inside `body`, read the document with the ordinary accessors rather
     /// than ``heads()``, ``save()``, ``fork()``, or the merge and sync methods: those commit the
@@ -1121,21 +1124,25 @@ public final class Document: @unchecked Sendable {
         _ body: (Document) throws -> T
     ) rethrows -> T {
         try lock {
-            precondition(!isTransacting, "Document.transact can't be nested")
+            precondition(transaction == nil, "Document.transact can't be nested")
             // Commit anything already pending so the transaction holds only body's edits. Reading
             // the heads is how the core closes a pending change without creating an empty one.
             self.doc.wrapErrors { _ = $0.heads() }
-            sendObjectWillChange()
-            defer { sendObjectDidChange() }
-            isTransacting = true
-            // Deferred later, so it runs first: the final sendObjectDidChange isn't suppressed.
-            defer { isTransacting = false }
+            transaction = .unpublished
+            defer {
+                let published = transaction == .published
+                transaction = nil
+                if published { sendObjectDidChange() }
+            }
+            // The core's commit and rollback, not this type's: those publish, as if body had edited.
             do {
                 let result = try body(self)
-                commitWith(message: message, timestamp: timestamp)
+                self.doc.wrapErrors {
+                    $0.commitWith(msg: message, time: Int64(timestamp.timeIntervalSince1970))
+                }
                 return result
             } catch {
-                rollback()
+                _ = self.doc.wrapErrors { $0.rollback() }
                 throw error
             }
         }
@@ -1498,13 +1505,18 @@ extension Document: ObservableObject {
 //            }
 //        }
 //        #endif
-        // transact publishes one pair for the whole change rather than one per edit.
-        guard !isTransacting else { return }
+        // transact publishes one pair for the whole change, from its first edit, rather than one
+        // per edit.
+        switch transaction {
+        case .published: return
+        case .unpublished: transaction = .published
+        case nil: break
+        }
         objectWillChange.send()
     }
 
     fileprivate func sendObjectDidChange() {
-        guard !isTransacting else { return }
+        guard transaction == nil else { return }
         objectDidChangeSubject.send()
     }
 }
