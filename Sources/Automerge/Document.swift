@@ -1082,7 +1082,7 @@ public final class Document: @unchecked Sendable {
     /// the message use the function ``receiveSyncMessageWithPatches(state:message:)``.
     public func receiveSyncMessage(state: SyncState, message: Data) throws {
        try write {
-           _ = try doc.receiveSyncMessageWithPatches(state: state.ffi_state, msg: Array(message))
+           try doc.receiveSyncMessage(state: state.ffi_state, msg: Array(message))
         }
     }
 
@@ -1128,7 +1128,7 @@ public final class Document: @unchecked Sendable {
     /// the merge, use the method ``mergeWithPatches(other:)`` instead.
     public func merge(other: Document) throws {
         try write {
-            _ = try doc.mergeWithPatches(other: other.doc)
+            try doc.merge(other: other.doc)
         }
     }
 
@@ -1290,7 +1290,7 @@ public final class Document: @unchecked Sendable {
     /// the applied changes try using ``applyEncodedChangesWithPatches(encoded:)``
     public func applyEncodedChanges(encoded: Data) throws {
         try write {
-            _ = try doc.applyEncodedChangesWithPatches(changes: Array(encoded))
+            try doc.applyEncodedChanges(changes: Array(encoded))
         }
     }
 
