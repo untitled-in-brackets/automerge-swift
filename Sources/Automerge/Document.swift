@@ -13,17 +13,11 @@ import Foundation
 /// In addition to working with the low-level methods, this library provides ``AutomergeEncoder`` and
 /// ``AutomergeDecoder``, which provide support for mapping your own `Codable` types into an Automerge document.
 public final class Document: @unchecked Sendable {
-<<<<<<< HEAD
-    private var doc: WrappedDoc
+    private var doc: Doc
     private enum TransactionState { case unpublished, published }
     /// The running ``transact(message:timestamp:_:)``'s progress, or nil outside one. Only touched
     /// under `lock`.
     private var transaction: TransactionState?
-||||||| 658cb91
-    private var doc: WrappedDoc
-=======
-    private var doc: Doc
->>>>>>> upstream/main
 
     #if !os(WASI)
     let lock = NSRecursiveLock()
@@ -85,13 +79,13 @@ public final class Document: @unchecked Sendable {
     /// If you use authors, let Automerge manage ``actor`` rather than setting it yourself.
     public var author: Author? {
         get {
-            lock {
-                self.doc.wrapErrors { $0.author().map(Author.init(ffi:)) }
+            read {
+                doc.author().map(Author.init(ffi:))
             }
         }
         set {
-            lock {
-                self.doc.wrapErrors { $0.setAuthor(author: newValue?.ffi) }
+            write {
+                doc.setAuthor(author: newValue?.ffi)
             }
         }
     }
@@ -101,8 +95,8 @@ public final class Document: @unchecked Sendable {
     /// Reflects committed changes. Like ``heads()``, reading this commits any pending edits first,
     /// so call ``commitWith(message:timestamp:)`` before it if you want a message on those edits.
     public var authors: [Author] {
-        lock {
-            self.doc.wrapErrors { $0.authors().map(Author.init(ffi:)) }
+        read {
+            doc.authors().map(Author.init(ffi:))
         }
     }
 
@@ -111,8 +105,8 @@ public final class Document: @unchecked Sendable {
     /// Returns an empty list if the author has no changes in this document.
     /// Like ``heads()``, this commits any pending edits before answering.
     public func actors(for author: Author) -> [ActorId] {
-        lock {
-            self.doc.wrapErrors { $0.actorsForAuthor(author: author.ffi).map(ActorId.init(ffi:)) }
+        read {
+            doc.actorsForAuthor(author: author.ffi).map(ActorId.init(ffi:))
         }
     }
 
@@ -120,8 +114,8 @@ public final class Document: @unchecked Sendable {
     ///
     /// Like ``heads()``, this commits any pending edits before answering.
     public func author(for actor: ActorId) -> Author? {
-        lock {
-            self.doc.wrapErrors { $0.authorForActor(actor: [UInt8](actor.data)).map(Author.init(ffi:)) }
+        read {
+            doc.authorForActor(actor: [UInt8](actor.data)).map(Author.init(ffi:))
         }
     }
 
@@ -137,20 +131,12 @@ public final class Document: @unchecked Sendable {
     ///   - textEncoding: The encoding type for text within the document. Defaults to `.unicodeCodePoint`.
     ///   - author: The author to record on changes this document makes. Defaults to none.
     ///   - logLevel: The level at which to generate logs into unified logging from actions within this document.
-<<<<<<< HEAD
     public init(
         textEncoding: TextEncoding = .unicodeScalar,
         author: Author? = nil,
         logLevel: LogVerbosity = .errorOnly
     ) {
-        doc = WrappedDoc(Doc.newWithTextEncoding(textEncoding: textEncoding.ffi_textEncoding))
-||||||| 658cb91
-    public init(textEncoding: TextEncoding = .unicodeScalar, logLevel: LogVerbosity = .errorOnly) {
-        doc = WrappedDoc(Doc.newWithTextEncoding(textEncoding: textEncoding.ffi_textEncoding))
-=======
-    public init(textEncoding: TextEncoding = .unicodeScalar, logLevel: LogVerbosity = .errorOnly) {
         doc = Doc.newWithTextEncoding(textEncoding: textEncoding.ffi_textEncoding)
->>>>>>> upstream/main
         self.reportingLogLevel = logLevel
         if let author {
             self.author = author
@@ -168,16 +154,8 @@ public final class Document: @unchecked Sendable {
     ///   - bytes: A data buffer of encoded automerge changes.
     ///   - author: The author to record on changes this document makes. Defaults to none.
     ///   - logLevel: The level at which to generate logs into unified logging from actions within this document.
-<<<<<<< HEAD
     public init(_ bytes: Data, author: Author? = nil, logLevel: LogVerbosity = .errorOnly) throws {
-        doc = try WrappedDoc { try Doc.load(bytes: Array(bytes)) }
-||||||| 658cb91
-    public init(_ bytes: Data, logLevel: LogVerbosity = .errorOnly) throws {
-        doc = try WrappedDoc { try Doc.load(bytes: Array(bytes)) }
-=======
-    public init(_ bytes: Data, logLevel: LogVerbosity = .errorOnly) throws {
-        doc = try Doc.load(bytes: Array(bytes))
->>>>>>> upstream/main
+        doc = try wrappedErrors { try Doc.load(bytes: Array(bytes)) }
         self.reportingLogLevel = logLevel
         if let author {
             self.author = author
@@ -992,10 +970,8 @@ public final class Document: @unchecked Sendable {
     /// - Returns: The number of operations that were discarded.
     @discardableResult
     public func rollback() -> UInt64 {
-        lock {
-            sendObjectWillChange()
-            defer { sendObjectDidChange() }
-            return self.doc.wrapErrors { $0.rollback() }
+        write {
+            doc.rollback()
         }
     }
 
@@ -1049,7 +1025,7 @@ public final class Document: @unchecked Sendable {
             precondition(transaction == nil, "Document.transact can't be nested")
             // Commit anything already pending so the transaction holds only body's edits. Reading
             // the heads is how the core closes a pending change without creating an empty one.
-            self.doc.wrapErrors { _ = $0.heads() }
+            _ = doc.heads()
             transaction = .unpublished
             defer {
                 let published = transaction == .published
@@ -1059,12 +1035,10 @@ public final class Document: @unchecked Sendable {
             // The core's commit and rollback, not this type's: those publish, as if body had edited.
             do {
                 let result = try body(self)
-                self.doc.wrapErrors {
-                    $0.commitWith(msg: message, time: Int64(timestamp.timeIntervalSince1970))
-                }
+                doc.commitWith(msg: message, time: Int64(timestamp.timeIntervalSince1970))
                 return result
             } catch {
-                _ = self.doc.wrapErrors { $0.rollback() }
+                _ = doc.rollback()
                 throw error
             }
         }
